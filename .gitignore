@@ -2,3 +2,9 @@
 *.tgz
 .dsh-lite-exec/
 node_modules/
+
+# Local AF Lite / T3 Code setup
+/.af-lite/
+/.agents/skills/af-lite/
+/AGENTS.md
+/t3.json
