@@ -1,6 +1,6 @@
 {
   "name": "dsh-lite-exec",
-  "version": "0.1.5",
+  "version": "0.1.6-rc.2",
   "license": "MIT",
   "description": "Bounded shell execution and large-file/ASAR inspection plugin for DeepSeek Harness",
   "keywords": [

@@ -2,12 +2,12 @@
 
 安装后默认注册 `lite_exec`、`lite_read`、`lite_grep` 和 `lite_stat`。
 
-## 安装 0.1.5
+## 安装 0.1.6-rc.2
 
 完全退出 DSH Desktop，在准备长期保留安装包的目录运行下列命令。源码用户可先在插件目录运行 `npm pack` 生成安装包。CLI 可能需要联网解析 Desktop profile 中的其他依赖。
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.5.tgz').Path
+$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6-rc.2.tgz').Path
 dsh plugin --profile desktop add "dsh-lite-exec@file:$archive" --ignore-scripts
 ```
 
@@ -44,9 +44,13 @@ console.log(await tools.lite_stat({ path: "." }))
 | `lite_grep` | `pattern`、`path` 必填。默认区分大小写，传入 `ignoreCase: true` 可忽略大小写。空字符串匹配可解码行。普通文件的正则搜索可用原生 `grep`。`include` 可传单个 glob 或最多 32 个 glob，例如 `["*.ts", "*.tsx"]`，支持 `*`、`**`、`?`。`maxMatches` 默认 100、最大 5,000，`maxBytes` 默认 64 KiB、最大 1 MiB。完整溢出结果写入成功时，`fullResultPath` 返回 JSONL 路径。 |
 | `lite_stat` | `path` 必填。返回存在性、是否目录、字节数、修改时间和 ASAR 路径标记。仅在需要检查元数据时调用。 |
 
-读取窗口可能以半个字符开头或结束。UTF-8 和 UTF-16 会尽量舍弃不完整边界字符。GBK 的前导字节和尾字节范围有重叠，随意切入 GBK 文件可能无法判定字符边界。已知编码时可以显式传入，使用可确认的字节边界继续读取。返回的 `bytes` 表示实际读取的窗口字节数。
+要无损拼接编码已知、格式正确且读取期间不变的 UTF-8 或 UTF-16 文件，从 0 开始，用 `nextOffsetBytes` 续读，不要用 `offsetBytes + bytes`。显式传入已知编码，或让文件头的 BOM 指定编码。`bytes` 是窗口实际读到的原始字节数，可能包含不完整的字符。若返回 `minimumNextLimitBytes`，将窗口增至至少该值，再从给出的偏移重试。`nextOffsetBytes: null` 表示到达文件末尾或没有可用的文本游标；GBK/CP936 和二进制均不提供该游标。
+
+不知道文件编码时，每一页都保留 `auto`。返回的 `encoding` 表示本页采用的编码，不是对整份文件的判定。`encodingSource` 表示来源：`explicit` 为调用方指定，`bom` 为文件头标记，`heuristic` 为推断，二进制预览则为 `null`。例如，只有 ASCII 的第一页无法区分 UTF-8 和 GBK。自动识别不保证跨页无损。如果文件提前结束，返回 `FILE_CHANGED`，不提供该页内容或游标；等文件稳定后从 0 重读。多次调用不是同一份文件快照。
 
 `lite_grep` 的 `matchCount` 以匹配行为单位。同一行出现多次只计一次。`complete:false` 时，计数只覆盖已检查的部分。`truncated:true` 表示预览省略了至少一条已找到的匹配。若首条匹配超出预览预算，`matches` 可能为空，完整扫描仍会返回计数和可用的落盘路径。工作区落盘目录跳过搜索，已落盘的文件可通过 `lite_read` 读取。
+
+可识别的文本中，坏行计入 `skipped.undecodableLines`，其余行继续搜索，文件末尾没有换行也能匹配。扫描完整个目标时，`complete` 仍为 `true`。无 BOM 的 GBK/CP936 日志含坏行时，可能被判为二进制并跳过。
 
 grep 上限为 128 层、100,000 个目录项、单文件 256 MiB、总扫描 1 GiB、单行 32 MiB，设有 30 秒扫描时限。遍历跳过符号链接，二进制文件及无法解码的行有独立计数。搜索超过扫描预算或时限时返回 `complete:false` 和已有预览。落盘受限、超过预算或失败时，继续执行有界扫描并返回 `spill.reason` 和兼容字段 `spillError`。搜索 ASAR 时须显式指定归档或其内部路径，扫描普通父目录时略过其中的归档文件。
 

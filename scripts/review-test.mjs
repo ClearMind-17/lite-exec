@@ -28,6 +28,15 @@ function registered(config, info) {
   return result;
 }
 
+function localFileInvocation(root) {
+  const services = {
+    fs: { resolve: async input => resolve(root, input), processPath: p => p, processPathFromHostPath: p => p },
+    workingDirectory: { ensure: async () => root },
+    sandboxPolicy: { resolve: () => ({ mode: "read-only" }) },
+  };
+  return { agent: { session: {}, ctx: { get: key => services[key] } } };
+}
+
 test("bundled tools register by default and explicit configuration still controls registration", () => {
   assert.deepEqual([...registered().keys()], ["lite_exec", "lite_read", "lite_grep", "lite_stat"]);
   const messages = [];
@@ -102,6 +111,174 @@ test("grep keeps the encoding detected by read across GBK lines and byte windows
   const fallback = await tools.grep({ path: asciiFirst, pattern: "测试" });
   assert.equal(fallback.matchCount, 1);
   assert.equal(fallback.matches[0].line, 2);
+});
+
+test("grep preserves valid lines around a malformed line and still skips binary files", async t => {
+  const root = await fixture(t);
+  const tools = createFileTools({ fs, authorize: async p => p });
+  const UTF8 = Buffer.from("needle before\n");
+  const malformed = Buffer.from([0xff, 0x0a]);
+  const rest = Buffer.from("needle after\r\n");
+  for (const [name, prefix] of [["bom.log", Buffer.from([0xef, 0xbb, 0xbf])], ["plain.log", Buffer.alloc(0)]]) {
+    const path = join(root, name);
+    await writeFile(path, Buffer.concat([prefix, UTF8, malformed, rest]));
+    const found = await tools.grep({ path, pattern: "needle" });
+    assert.equal(found.ok, true);
+    assert.equal(found.complete, true);
+    assert.deepEqual(found.matches.map(({ line, text }) => [line, text]), [[1, "needle before"], [3, "needle after"]]);
+    assert.equal(found.skipped.undecodableLines, 1);
+    assert.equal(found.skipped.binaryFiles, 0);
+  }
+  const widePath = join(root, "wide.log");
+  await writeFile(widePath, Buffer.concat([Buffer.from("\ufeffneedle before\n", "utf16le"),
+    Buffer.from([0x00, 0xd8, 0x0a, 0x00]), Buffer.from("needle after\n", "utf16le")]));
+  const wide = await tools.grep({ path: widePath, pattern: "needle" });
+  assert.deepEqual(wide.matches.map(m => m.line), [1, 3]);
+  assert.equal(wide.skipped.undecodableLines, 1);
+  const binaryPath = join(root, "binary.dat");
+  await writeFile(binaryPath, Buffer.from([0, 0xff, 3, 0, 0, 0xff, 7, 0]));
+  const binary = await tools.grep({ path: binaryPath, pattern: "" });
+  assert.equal(binary.matchCount, 0);
+  assert.equal(binary.skipped.binaryFiles, 1);
+});
+
+test("read provides lossless UTF-8 and UTF-16 continuation and a small-window retry hint", async t => {
+  const root = await fixture(t);
+  const tools = createFileTools({ fs, authorize: async p => p });
+  const cases = [
+    { name: "utf8-default", body: `${"a".repeat(65535)}中😀end`, window: 65536, encode: text => Buffer.from(text) },
+    { name: "utf8-bom", body: "a中😀end", window: 6, encode: text => Buffer.from(`\ufeff${text}`) },
+    { name: "utf16le", body: "a😀中汉end", window: 7, encode: text => Buffer.from(`\ufeff${text}`, "utf16le") },
+    { name: "utf16be", body: "a😀中汉end", window: 7, encode: text => Buffer.from(`\ufeff${text}`, "utf16le").swap16() },
+  ];
+  for (const { name, body, window, encode } of cases) {
+    const path = join(root, name);
+    await writeFile(path, encode(body));
+    let offsetBytes = 0;
+    let encoding;
+    let joined = "";
+    let ended = false;
+    let rewound = false;
+    for (let page = 0; page < 20; page++) {
+      const result = await tools.read({ path, offsetBytes, limitBytes: window, ...(encoding ? { encoding } : {}) });
+      assert.equal(result.ok, true, name);
+      assert.equal(result.binary, undefined, name);
+      assert.ok(result.bytes <= window, name);
+      joined += result.content;
+      encoding = result.encoding;
+      if (result.nextOffsetBytes === null) {
+        assert.equal(result.truncated, false, name);
+        ended = true;
+        break;
+      }
+      assert.ok(result.nextOffsetBytes > offsetBytes, name);
+      rewound ||= result.nextOffsetBytes < offsetBytes + result.bytes;
+      offsetBytes = result.nextOffsetBytes;
+    }
+    assert.ok(ended && rewound, name);
+    assert.equal(joined, body, name);
+  }
+  const tiny = join(root, "tiny");
+  await writeFile(tiny, "😀tail");
+  const probe = await tools.read({ path: tiny, encoding: "utf-8", limitBytes: 1 });
+  assert.equal(probe.content, "");
+  assert.equal(probe.bytes, 1);
+  assert.equal(probe.nextOffsetBytes, 0);
+  assert.equal(probe.minimumNextLimitBytes, 4);
+  const retry = await tools.read({ path: tiny, encoding: probe.encoding, offsetBytes: probe.nextOffsetBytes, limitBytes: probe.minimumNextLimitBytes });
+  assert.equal(retry.content, "😀");
+  assert.equal(retry.nextOffsetBytes, 4);
+  const gbk = join(root, "gbk-continuation");
+  await writeFile(gbk, Buffer.from([0xb2, 0xe2, 0xca, 0xd4]));
+  assert.equal((await tools.read({ path: gbk, encoding: "gbk", limitBytes: 2 })).nextOffsetBytes, null);
+});
+
+test("read detects premature EOF without a cursor; normal short chunks and seeking past EOF still work", async () => {
+  // A deterministic log truncation between stat and read. The handle also
+  // returns at most two bytes at a time, which by itself is not a change.
+  let bytes = Buffer.alloc(0);
+  let size = 32768;
+  let closed = 0;
+  const host = {
+    stat: async () => ({ size, isFile: () => true, isDirectory: () => false }),
+    open: async () => ({
+      read: async (out, start, length, position) => ({
+        bytesRead: position >= bytes.length ? 0 : bytes.copy(out, start, position, Math.min(bytes.length, position + Math.min(length, 2))),
+      }),
+      close: async () => { closed++; },
+    }),
+  };
+  const { read } = createFileTools({ fs: { promises: host }, authorize: async path => path });
+  const call = (offsetBytes, limitBytes) => read({ path: "rotating.log", offsetBytes, limitBytes });
+  function changed(result) {
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "FILE_CHANGED");
+    assert.equal("content" in result || "nextOffsetBytes" in result || "minimumNextLimitBytes" in result, false);
+  }
+  changed(await call(0, 65536));
+  bytes = Buffer.from("abcdef");
+  changed(await call(3, 5)); // Some bytes, but fewer than the logical window promised.
+  size = bytes.length;
+  const full = await call(0, 32);
+  assert.deepEqual([full.content, full.bytes, full.truncated, full.nextOffsetBytes], ["abcdef", 6, false, null]);
+  for (const offset of [size, size + 3]) {
+    const eof = await call(offset, 4);
+    assert.deepEqual([eof.ok, eof.bytes, eof.truncated, eof.nextOffsetBytes], [true, 0, false, null]);
+  }
+  bytes = Buffer.alloc(0);
+  size = 0;
+  assert.equal((await call(0, 4)).nextOffsetBytes, null);
+  assert.equal(closed, 6);
+});
+
+test("registered read distinguishes explicit, BOM, heuristic and binary page encodings", async t => {
+  const root = await fixture(t);
+  const tool = registered({ tools: ["lite_read"] }).get("lite_read");
+  const invocation = localFileInvocation(root);
+  const read = (path, args = {}) => tool.execute({ path, ...args }, invocation);
+  const boundary = 64 * 1024;
+  await writeFile(join(root, "unknown.log"), Buffer.concat([Buffer.alloc(boundary, "A"), Buffer.from([0xb2, 0xe2, 0xca, 0xd4])]));
+  const first = await read("unknown.log");
+  assert.deepEqual([first.encoding, first.encodingSource, first.nextOffsetBytes], ["utf-8", "heuristic", boundary]);
+  const next = { offsetBytes: first.nextOffsetBytes };
+  const guessed = await read("unknown.log", next);
+  assert.deepEqual([guessed.content, guessed.encoding, guessed.encodingSource, guessed.nextOffsetBytes], ["测试", "gbk", "heuristic", null]);
+  const explicit = await read("unknown.log", { ...next, encoding: "cp936" });
+  assert.deepEqual([explicit.content, explicit.encodingSource, explicit.nextOffsetBytes], ["测试", "explicit", null]);
+  const wrong = await read("unknown.log", { ...next, encoding: first.encoding });
+  assert.deepEqual([wrong.binary, wrong.encoding, wrong.encodingSource, wrong.nextOffsetBytes], [true, null, null, null]);
+  for (const [encoding, bomText] of [
+    ["utf-8", Buffer.from("\ufeffA中😀")],
+    ["utf-16le", Buffer.from("\ufeffA中😀", "utf16le")],
+    ["utf-16be", Buffer.from("\ufeffA中😀", "utf16le").swap16()],
+  ]) {
+    await writeFile(join(root, "marked.txt"), bomText);
+    const marked = await read("marked.txt");
+    assert.deepEqual([marked.content, marked.encoding, marked.encodingSource], ["A中😀", encoding, "bom"]);
+    assert.equal((await read("marked.txt", { encoding })).encodingSource, "explicit");
+  }
+});
+
+test("registered grep accepts an unterminated clean line only at sample EOF and keeps its NUL guard", async t => {
+  const root = await fixture(t);
+  const tool = registered({ tools: ["lite_grep"] }).get("lite_grep");
+  const invocation = localFileInvocation(root);
+  const badLine = Buffer.from([0xff, 10]);
+  const tail = Buffer.from("needle");
+  const exact = Buffer.concat([badLine, tail, Buffer.alloc(65536 - badLine.length - tail.length, "x")]);
+  for (const [name, buffer, found] of [
+    ["small-eof", Buffer.concat([badLine, tail]), true],
+    ["with-lf", Buffer.concat([badLine, tail, Buffer.from("\n")]), true],
+    ["exactly-64k-eof", exact, true],
+    ["not-at-eof", Buffer.concat([exact, Buffer.from([0xff])]), false],
+    ["nul-even-at-eof", Buffer.concat([Buffer.from([0]), badLine, tail]), false],
+  ]) {
+    await writeFile(join(root, name), buffer);
+    const r = await tool.execute({ path: name, pattern: "needle", maxBytes: 128 * 1024 }, invocation);
+    assert.deepEqual([r.ok, r.complete, r.matchCount, r.skipped.undecodableLines, r.skipped.binaryFiles],
+      found ? [true, true, 1, 1, 0] : [true, true, 0, 0, 1], name);
+    if (found) assert.equal(r.matches[0].line, 2, name);
+  }
 });
 
 test("grep skips both plugin spill locations while read still opens the logs", async t => {

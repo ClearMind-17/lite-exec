@@ -79,13 +79,19 @@ jobs:
           TARBALL: ${{ steps.pack.outputs.tarball }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          release_flags=()
+          if [[ "${TAG%%+*}" == *-* ]]; then
+            release_flags=(--prerelease --latest=false)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --title "DSH Lite Exec ${TAG}" \
-              --notes-file release-body.md
+              --notes-file release-body.md \
+              "${release_flags[@]}"
             gh release upload "$TAG" "$TARBALL" SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" "$TARBALL" SHA256SUMS.txt \
               --title "DSH Lite Exec ${TAG}" \
-              --notes-file release-body.md
+              --notes-file release-body.md \
+              "${release_flags[@]}"
           fi

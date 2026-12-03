@@ -9,7 +9,7 @@ Four tools for DeepSeek Harness. The bundle registers all four tools by default.
 Quit Desktop and run the following commands from the directory containing the release archive. From a source checkout, run `npm pack` there first. The CLI may need network access to resolve other Desktop dependencies.
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.5.tgz').Path
+$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6-rc.2.tgz').Path
 dsh plugin --profile desktop add "dsh-lite-exec@file:$archive" --ignore-scripts
 ```
 
@@ -31,6 +31,12 @@ If the tool is missing after an upgrade, check whether the plugin is disabled in
 | `lite_read` | Read large text files by byte offset, inspect spill files and Electron ASAR entries, decode UTF-16 or GBK/CP936, or inspect binary bytes in hex. |
 | `lite_grep` | Search literal text by line. Pass a glob or up to 32 globs in `include` and use `ignoreCase: true` for case-insensitive matching. Overflow results use JSONL. |
 | `lite_stat` | Check whether a path exists and inspect its size and modification time, including the physical size of an ASAR container. |
+
+For lossless pagination of unchanged, well-formed text in a known UTF-8 or UTF-16 encoding, start at zero and use `nextOffsetBytes`, not `offsetBytes + bytes`. Supply the known encoding or let its BOM select it. `bytes` counts raw window bytes, even when a final character is incomplete. If `minimumNextLimitBytes` is returned, retry at the indicated offset with at least that window size. A `null` cursor means EOF or no safe text cursor (GBK/CP936 and binary data have none).
+
+If the file encoding is unknown, leave `encoding` on `auto` for each call. The returned `encoding` describes this window, not necessarily the file: `encodingSource` is `explicit`, `bom`, or `heuristic` (or `null` for a binary preview). For example, an ASCII-only first page does not distinguish UTF-8 from GBK. Auto detection is best effort. If the file ends before the expected window, `FILE_CHANGED` returns no page or cursor: restart at zero after the file stops changing. Separate calls are not a file snapshot.
+
+In recognizable text, `lite_grep` counts malformed lines in `skipped.undecodableLines` and continues searching. It searches the final line even without a trailing newline. Unmarked GBK/CP936 logs with malformed lines can be classified as binary and skipped.
 
 Use the Desktop plugin switch to disable Lite Exec. The profile's `cordis.patch.yml` can also configure the `dsh-lite-exec` entry:
 
