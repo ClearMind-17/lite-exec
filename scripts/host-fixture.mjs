@@ -121,7 +121,11 @@ export function apply(ctx) {
           && !['skill-invocation', 'skill-catalog'].includes(message.source.kind)))
         measurements.set(sessionId, {
           declaredTools: (request.tools ?? []).map(tool => tool.name).sort(),
-          registeredTools: ctx.tools.definitions(agent).map(tool => tool.name).sort(),
+          // In DSH 0.3 getAll() returns only the selected root (run_code for PTC).
+          // Inspect the session's visible tool layer before the root filters it.
+          registeredTools: typeof ctx.tools.definitions === 'function'
+            ? ctx.tools.definitions(agent).map(tool => tool.name).sort()
+            : [...ctx.tools.visible(agent).keys()].sort(),
           injectTokens: injected.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0),
           injectMessages: injected.length,
           expectedCalls: count,

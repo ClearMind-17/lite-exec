@@ -2,18 +2,20 @@
 
 安装后默认注册 `lite_exec`、`lite_read`、`lite_grep` 和 `lite_stat`。
 
-## 安装 0.1.6-rc.2
+## 安装 0.1.6
 
 完全退出 DSH Desktop，在准备长期保留安装包的目录运行下列命令。源码用户可先在插件目录运行 `npm pack` 生成安装包。CLI 可能需要联网解析 Desktop profile 中的其他依赖。
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6-rc.2.tgz').Path
+$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6.tgz').Path
 dsh plugin --profile desktop add "dsh-lite-exec@file:$archive" --ignore-scripts
 ```
 
 profile 会记录安装包的路径，请保留该文件。
 
-运行环境为 Node.js 24 及以上。DSH 声明范围为 `>=0.2.2-rc.3 <1.0.0`，此前宿主实测覆盖 `0.2.2-rc.3` 和 `0.2.2-rc.5`。
+运行环境为 Node.js 24 及以上。DSH 声明范围为 `>=0.2.2-rc.3 <1.0.0`，宿主实测覆盖 `0.2.2-rc.3`、`0.2.2-rc.5` 和 `0.3.0-rc.2`。
+
+Windows 受限会话默认使用 PowerShell。若指定 Git Bash 后出现 `WINDOWS_BASH_STARTUP`，请将命令改写为 PowerShell 语法。插件不会用其他 Shell 自动重跑失败的命令。
 
 重开 Desktop 并新建会话。在 Flash PTC 会话中通过 `run_code` 执行下列代码，当前目录应返回 `exists: true` 和 `isDir: true`。
 

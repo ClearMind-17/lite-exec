@@ -9,13 +9,13 @@ Four tools for DeepSeek Harness. The bundle registers all four tools by default.
 Quit Desktop and run the following commands from the directory containing the release archive. From a source checkout, run `npm pack` there first. The CLI may need network access to resolve other Desktop dependencies.
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6-rc.2.tgz').Path
+$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6.tgz').Path
 dsh plugin --profile desktop add "dsh-lite-exec@file:$archive" --ignore-scripts
 ```
 
 Keep the archive at that path because the profile records it as a file dependency.
 
-Requires Node 24 or later. The declared DSH range is `>=0.2.2-rc.3 <1.0.0`. Earlier host checks covered `0.2.2-rc.3` and `0.2.2-rc.5`.
+Requires Node 24 or later. The declared DSH range is `>=0.2.2-rc.3 <1.0.0`. Host checks covered `0.2.2-rc.3`, `0.2.2-rc.5` and `0.3.0-rc.2`.
 
 Reopen Desktop and start a new session. In a PTC session, use `run_code` to run the following check. A registered tool returns `exists: true` and `isDir: true` for the current directory.
 
@@ -46,7 +46,7 @@ Use the Desktop plugin switch to disable Lite Exec. The profile's `cordis.patch.
     tools: [lite_exec, lite_read]
 ```
 
-Omit `tools` for all four, or use `[]` for none. An explicit `enabled: false` under `config` still disables all four. For a portable Bash installation, set `bashPath` to its absolute executable path in the same config. Restricted Windows sessions default to PowerShell. Full-access Windows sessions prefer Git Bash. Shell commands use the current DSH session's permissions.
+Omit `tools` for all four, or use `[]` for none. An explicit `enabled: false` under `config` still disables all four. For a portable Bash installation, set `bashPath` to its absolute executable path in the same config. Restricted Windows sessions default to PowerShell. Explicit Git Bash can fail to initialize in the Windows sandbox (`WINDOWS_BASH_STARTUP`). Rewrite the command for PowerShell if needed. Lite Exec never replays a failed Bash command in another shell. Full-access Windows sessions prefer Git Bash. Shell commands use the current DSH session's permissions.
 
 The default preview budget is 16 KiB. A spill holds up to 16 MiB. Each storage location retains at most eight results and reuses the oldest completed slot when full. Read-only sessions return the preview. Workspace-write sessions save spills under `.dsh-lite-exec/spill` in the workspace. To hide spills from `git status`, add `/.dsh-lite-exec/` to the repository's `.git/info/exclude`. On Windows, workspace path and symlink guards run on every spill while DACL verification is cached for up to 30 seconds per directory identity (and rechecked immediately if a directory is created or replaced).
 

@@ -276,6 +276,8 @@ try {
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.code, "EXIT_NONZERO");
     assert.equal(result.diagnostic?.code, "WINDOWS_BASH_STARTUP");
+    assert.match(result.message, /Git Bash could not initialize/);
+    assert.match(result.hint, /powershell/);
     assert.equal(result.shellUsed, "bash");
     assert.equal(result.shellFallback, false);
     assert.equal(spawnCount, 1);
