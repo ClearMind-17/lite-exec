@@ -2,18 +2,18 @@
 
 安装后默认注册 `lite_exec`、`lite_read`、`lite_grep` 和 `lite_stat`。
 
-## 安装 0.1.6
+## 安装本地候选包 0.1.7-dev.0
 
 完全退出 DSH Desktop，在准备长期保留安装包的目录运行下列命令。源码用户可先在插件目录运行 `npm pack` 生成安装包。CLI 可能需要联网解析 Desktop profile 中的其他依赖。
 
 ```powershell
-$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.6.tgz').Path
+$archive = (Resolve-Path -LiteralPath './dsh-lite-exec-0.1.7-dev.0.tgz').Path
 dsh plugin --profile desktop add "dsh-lite-exec@file:$archive" --ignore-scripts
 ```
 
 profile 会记录安装包的路径，请保留该文件。
 
-运行环境为 Node.js 24 及以上。DSH 声明范围为 `>=0.2.2-rc.3 <1.0.0`，宿主实测覆盖 `0.2.2-rc.3`、`0.2.2-rc.5` 和 `0.3.0-rc.2`。
+运行环境为 Node.js 24 及以上。DSH 声明范围为 `>=0.2.2-rc.3 <1.0.0`，原版宿主实测覆盖 `0.2.2-rc.3`、`0.2.2-rc.5` 和 `0.3.0-rc.2`。此候选包另在 Linux 的 `0.3.0-rc.4` CLI 和 Electron 环境验证，Windows Desktop 仍需复测。
 
 Windows 受限会话默认使用 PowerShell。若指定 Git Bash 后出现 `WINDOWS_BASH_STARTUP`，请将命令改写为 PowerShell 语法。插件不会用其他 Shell 自动重跑失败的命令。
 
@@ -24,6 +24,31 @@ console.log(await tools.lite_stat({ path: "." }))
 ```
 
 升级后仍缺少工具时，检查 Desktop 插件开关，以及 profile 的 `cordis.patch.yml` 中是否已有 `config.enabled: false` 或 `config.tools: []`。这两种覆盖项会阻止工具注册，插件会在启动日志中记录原因。
+
+## 调度、取消和仅计数搜索
+
+这是未发布的本地候选包。安装前保留现版安装包并备份目标 profile 的 `package.json`、`pnpm-lock.yaml` 和 `cordis.patch.yml`。保持现有权限、Safety Gate 和工具开关。
+
+`lite_read` 和 `lite_stat` 允许 DSH 重叠调度独立请求，普通工具批次和 PTC 子调用各自遵守宿主上限。`lite_exec` 和 `lite_grep` 保持独占，包括看似只读的命令和仅计数搜索。对有依赖的操作，先 `await` 并检查上一步成功，再发起下一步。不同会话之间没有文件快照或先后顺序保证。
+
+在插件源码目录的 PTC 会话里，可以用 `run_code` 运行下面的示例。
+
+```js
+const [meta, page] = await Promise.all([
+  tools.lite_stat({ path: "README.md" }),
+  tools.lite_read({ path: "README.zh.md", limitBytes: 4096 })
+])
+const hits = await tools.lite_grep({
+  path: "lib", pattern: "signal", include: "*.js", countOnly: true
+})
+if (meta.ok && page.ok && hits.ok && hits.complete) {
+  console.log({ size: meta.size, bytes: page.bytes, matchingLines: hits.matchCount })
+}
+```
+
+`countOnly: true` 保留过滤、编码识别、扫描限制和 `skipped` 诊断。每个匹配行只计一次，返回 `matches: []` 和 `fullResultPath: null`，不请求写入结果文件。有命中时 `truncated` 为真，表示省略了预览。用 `complete` 判断是否已扫描完毕。省略此选项或传 `false` 时沿用原输出。
+
+会在读取、扫描和结果发布前检查取消信号。正在进行的文件系统操作可能需要先返回。最终重命名开始后无法保证撤回，已执行命令产生的副作用也无法自动回滚。DSH 可把未分发的调用标记为 `ABORTED_BEFORE_DISPATCH`。
 
 ## 配置
 
@@ -43,7 +68,7 @@ console.log(await tools.lite_stat({ path: "." }))
 | --- | --- |
 | `lite_exec` | `command` 必填。支持 `cwd`、`timeoutMs`、`maxOutputBytes` 和 `shell`。默认 30 秒、16 KiB，分别上限 300 秒、64 KiB。返回实际 `cwd`、`shell`、退出码、stdout 和末尾最多 20 行 stderr。stdout 成功取开头，失败或超时取末尾。stdout 和 stderr 共享输出字节预算；同时产生大量输出时，stdout 至少分到半数预算或 4 KiB 中的较小值（以实际输出为限）。 |
 | `lite_read` | `path` 必填。支持从 0 开始的 `offsetBytes`、`limitBytes` 和 `encoding`。默认读 64 KiB，单次最多 1 MiB。支持 `auto`、UTF-8、UTF-16LE/BE、GBK、CP936。二进制返回 `binary:true` 和最多 512 字节的十六进制。缺失路径返回 `ENOENT`、`exists:false` 和最多三个近名候选。 |
-| `lite_grep` | `pattern`、`path` 必填。默认区分大小写，传入 `ignoreCase: true` 可忽略大小写。空字符串匹配可解码行。普通文件的正则搜索可用原生 `grep`。`include` 可传单个 glob 或最多 32 个 glob，例如 `["*.ts", "*.tsx"]`，支持 `*`、`**`、`?`。`maxMatches` 默认 100、最大 5,000，`maxBytes` 默认 64 KiB、最大 1 MiB。完整溢出结果写入成功时，`fullResultPath` 返回 JSONL 路径。 |
+| `lite_grep` | `pattern`、`path` 必填。默认区分大小写，传入 `ignoreCase: true` 可忽略大小写。空字符串匹配可解码行。普通文件的正则搜索可用原生 `grep`。`include` 可传单个 glob 或最多 32 个 glob，例如 `["*.ts", "*.tsx"]`，支持 `*`、`**`、`?`。`maxMatches` 默认 100、最大 5,000，`maxBytes` 默认 64 KiB、最大 1 MiB。只需行数可用 `countOnly: true`。完整溢出结果写入成功时，`fullResultPath` 返回 JSONL 路径。 |
 | `lite_stat` | `path` 必填。返回存在性、是否目录、字节数、修改时间和 ASAR 路径标记。仅在需要检查元数据时调用。 |
 
 要无损拼接编码已知、格式正确且读取期间不变的 UTF-8 或 UTF-16 文件，从 0 开始，用 `nextOffsetBytes` 续读，不要用 `offsetBytes + bytes`。显式传入已知编码，或让文件头的 BOM 指定编码。`bytes` 是窗口实际读到的原始字节数，可能包含不完整的字符。若返回 `minimumNextLimitBytes`，将窗口增至至少该值，再从给出的偏移重试。`nextOffsetBytes: null` 表示到达文件末尾或没有可用的文本游标；GBK/CP936 和二进制均不提供该游标。
@@ -77,3 +102,5 @@ Windows 的 `workspace-write` 和 `read-only` 默认在启动前选 PowerShell�
 ## 验证
 
 在源码或解包目录运行 `npm test`。Windows 可运行 `npm test -- --powershell` 验证显式 PowerShell。运行 `node scripts/spill-check.mjs` 可检查私有目录权限、15 MiB 命令输出和 5,000 条搜索结果的实际落盘。
+
+完整源码另附 `scripts/dsh/README.md`，可在隔离环境中复跑普通调用、PTC、取消与性能对照。集成验证脚本不随安装包分发。
